@@ -1,17 +1,17 @@
 export function createLocalMatcher(SOUNDS, history, matchCounts) {
-  // Mark the rest of the favorites (already in the library) as boosted.
-  {
-    const FAVORITE_SLUGS = new Set([
-      "metal-pipe-1678389121899",
-      "stop-the-cap-1670611694609",
-      "taco-bell-bong-1663184624955",
-      "goofy-ahh-laugh-1668034461376",
-      "sad-violin-1642637531345",
-      "ahhhhh-1663858639507",
-      "bruh-1664311555876",
-    ]);
-    for (const s of SOUNDS) if (FAVORITE_SLUGS.has(s.slug)) s.boost = 3;
-  }
+  const calmNames = new Set(['Boop', 'Ding', 'Mario Coin', 'Wii Theme', 'Undertale Shop', 'Heavenly Music']);
+  const calm = SOUNDS.filter(sound => calmNames.has(sound.name));
+  // These reactions carry a specific meaning, even when also tagged "surprise" or "setback".
+  const specific = [
+    { beat: 'refusal', names: ['How About No', 'Nope', 'Hell Naw', 'Denied', 'Nooooo'],
+      cue: /^(?:no|nah|nope)[.!?。！]*$|\b(?:hard pass|absolutely not|i refuse|i said no|not a chance|hell (?:no|nah)|no thanks|no thank you|i don't want to|request (?:was )?denied)\b|我拒绝|我拒絕|免谈|免談|绝对不行|絕對不行|才不要|不用了[，, ]*谢谢|不用了[，, ]*謝謝|谢绝|謝絕/i },
+    { beat: 'disbelief', names: ['Stop the Cap', 'Lie Detector'],
+      cue: /\b(?:you(?:'re| are) lying|caught (?:.+ )?lying|that's a lie|that is a lie|made (?:it|that) up|calling your bluff|stop the cap)\b|你骗人|你騙人|[撒說说]谎|[撒說说]謊|瞎编|瞎編|吹牛/i },
+    { beat: 'judgment', names: ['Bombastic Side Eye'],
+      cue: /\b(?:side eye|the audacity|how dare|judging you)\b|翻白眼|侧目|側目/i },
+  ];
+  const specificNames = new Set(specific.flatMap(group => group.names));
+  const groupForText = text => specific.find(group => group.cue.test(text));
 
   // Index sounds by slug for readable rule lookups
   const idxOf = (slug) => SOUNDS.findIndex(s => s.slug === slug);
@@ -61,9 +61,7 @@ export function createLocalMatcher(SOUNDS, history, matchCounts) {
     if (padded.includes(nameLower)) score += 12;
 
     for (const phrase of (sound.phrases || [])) {
-      if (padded.includes(' ' + phrase + ' ') ||
-          padded.includes(' ' + phrase) ||
-          padded.includes(phrase + ' ')) {
+      if (padded.includes(' ' + phrase + ' ')) {
         score += 5;
       }
     }
@@ -79,11 +77,6 @@ export function createLocalMatcher(SOUNDS, history, matchCounts) {
       }
     }
 
-    // Favorite boost — only counts when the sound has at least one organic
-    // hit, so favorites win narrow ties without overriding stronger matches
-    // and without firing when no signal exists at all.
-    if (score > 0 && sound.boost) score += sound.boost;
-
     return score;
   }
 
@@ -93,7 +86,7 @@ export function createLocalMatcher(SOUNDS, history, matchCounts) {
     let choices = [];
     for (const sound of SOUNDS) {
       const score = scoreSound(text, sound);
-      if (!score) continue;
+      if (!score || specificNames.has(sound.name)) continue;
       const recent = history.some(item => item.sound.slug === sound.slug);
       const adjusted = recent ? score - 4 : score;
       if (adjusted > bestScore) {
@@ -114,29 +107,31 @@ export function createLocalMatcher(SOUNDS, history, matchCounts) {
     const sentiment = sentimentMatch(text);
     if (sentiment) return sentiment;
 
-    // Nothing scored — caller falls back to random.
+    // No clear cue; the caller can use a light accompaniment.
     return { matched: null, reason: '' };
   }
 
   function localMatch(transcript, context) {
     const current = keywordMatch(transcript);
     const followUp = /^(?:(?:and|but|then|so) )*(?:it happened again|it did|same thing|the same thing|again|me too|that too|我也是|又来了|又來了|再来一次|再來一次)(?: again)?$/.test(normalizeTitle(transcript));
-    if (followUp || (!current.matched && /\b(it|that|those|they|this|he|she)\b/i.test(transcript))) {
+    if (followUp) {
       for (let i = context.length - 1; i >= 0; i--) {
         const earlier = keywordMatch(context[i]);
         const beat = localBeat(context[i], earlier.matched);
-        if (earlier.matched || beat !== 'mundane') return { ...earlier, beat };
+        if (beat !== 'mundane') return { ...earlier, beat };
       }
     }
     return { ...current, beat: localBeat(transcript, current.matched) };
   }
 
   function localBeat(text, matched) {
+    const group = groupForText(text);
+    if (group) return group.beat;
     const cues = [
       ['awkward', /尴尬|尷尬|冷场|冷場|没人笑|沒人笑/],
       ['setback', /难过|難過|伤心|傷心|哭了|失[败敗]|[输輸]了|[摔掉丢丟]了|掉在|摔坏|摔壞|倒霉|没[赢贏]|沒[赢贏]/],
       ['win', /[赢贏]了|成功了|[开開]心|太棒了|做到了|真厉害|真厲害|恭喜/],
-      ['surprise', /什么|什麼|天[啊哪]|不可能|居然|竟然/],
+      ['surprise', /没想到|沒想到|天[啊哪]|不可能|居然|竟然/],
       ['waiting', /等了|好慢|无聊|無聊/],
       ['suspense', /[紧緊][张張]|好怕|害怕|祝我好运|祝我好運/],
       ['chaos', /[乱亂]套|一[团團][乱亂]|太离谱|太離譜/],
@@ -147,12 +142,15 @@ export function createLocalMatcher(SOUNDS, history, matchCounts) {
       ['bravado', /\b(watch this|i got this|best ever|too easy|built different|genius|legend|flex)\b/i],
       ['waiting', /\b(waiting|forever|still loading|bored|taking ages|any minute)\b/i],
       ['win', /\b(finally|won|finished|nailed|managed|did it|happy|excited|proud|yay)\b/i],
-      ['surprise', /\b(what|surpris\w*|unexpected|shocked|plot twist|oh my gosh|no way)\b/i],
+      ['surprise', /\b(wait what|surpris\w*|unexpected|shocked|plot twist|oh my gosh|no way)\b/i],
       ['chaos', /\b(chaos|chaotic|absurd|ridiculous|mess|wild|everywhere|somehow)\b/i],
       ['suspense', /\b(nervous|deadline|about to|suspense|here goes|wish me luck)\b/i],
       ['mundane', /\b(socks|laundry|email|dishes|breakfast|toothbrush|groceries|sandwich|coffee)\b/i]
     ];
-    return cues.find(([, pattern]) => pattern.test(text))?.[0] || matched?.beats?.[0] || (matched ? 'literal' : 'mundane');
+    const beat = cues.find(([, pattern]) => pattern.test(text))?.[0];
+    if (beat) return beat;
+    if (matched && (scoreSound(text, matched) >= 2 || /\b(angry|furious|frustrated|hungry|starving|terrified|creepy|glitched|crashed)\b/i.test(text))) return 'literal';
+    return 'mundane';
   }
 
   // Lightweight sentiment routing for inputs that miss every keyword.
@@ -169,7 +167,7 @@ export function createLocalMatcher(SOUNDS, history, matchCounts) {
        "sad-violin-1642637531345", "Feels detected — cueing the violins."],
       [/\b(angry|mad|furious|pissed|rage|raging|hate|hated|annoyed|frustrat\w*)\b/,
        "get-out-tuco-1713706345464", "Big mad energy — kicking it out, Tuco-style."],
-      [/\b(what|why|how|huh|confus\w*|wait|weird|strange|wtf)\b/,
+      [/\b(wait what|huh|confus\w*|wait|weird|strange|wtf)\b/,
        "wait-what-1669059468952", "Couldn't tell what you meant — neither could I."],
       [/\b(hungry|starving|food|eat|ate|eating|snack|meal|breakfast|lunch|dinner)\b/,
        "minecraft-eating-1671129126604", "Heard food — *munch munch*."],
@@ -195,7 +193,8 @@ export function createLocalMatcher(SOUNDS, history, matchCounts) {
   function direct(transcript) {
     const chinese = isChinese(transcript);
     const requested = normalizeTitle(transcript).replace(/^(?:play (?:the sound )?|[请請]?播放\s*)/, '');
-    const named = SOUNDS.find(sound => normalizeTitle(sound.name) === requested);
+    const named = SOUNDS.find(sound => normalizeTitle(sound.name) === requested)
+      || SOUNDS.find(sound => sound.aliases?.some(alias => normalizeTitle(alias) === requested.replace(/^the /, '')));
     if (named && (requested !== 'lol' || /^(play\s|[请請]?播放)/i.test(transcript.trim()))) {
       return { matched: named, reason: chinese ? "这是你点的音效。" : "You asked for this sound." };
     }
@@ -207,12 +206,27 @@ export function createLocalMatcher(SOUNDS, history, matchCounts) {
   }
 
   function finish({ matched, reason, beat }, transcript = '') {
-    const options = SOUNDS.filter(sound => sound !== matched && sound.beats?.includes(beat));
-    if (options.length && (!matched || history.some(item => item.sound === matched) || Math.random() < 0.75)) {
-      matched = pickFresh(options);
-      reason = matched.trigger;
+    const group = groupForText(transcript) || specific.find(entry => entry.beat === beat);
+    let options;
+    if (group) {
+      options = SOUNDS.filter(sound => group.names.includes(sound.name));
+    } else if (beat === 'mundane') {
+      options = calm;
+    } else {
+      options = SOUNDS.filter(sound => !specificNames.has(sound.name)
+        && (sound === matched || sound.beats?.includes(beat)));
     }
-    if (!matched) matched = pickFresh(SOUNDS);
+    if (!options.length) options = calm;
+    if (options.length === 1 && history.some(item => item.sound.slug === options[0].slug)) {
+      options = options.concat(calm);
+    }
+    const chosen = pickFresh(options);
+    if (chosen !== matched || !reason) {
+      reason = calmNames.has(chosen.name)
+        ? (isChinese(transcript) ? '轻轻配个音。' : 'A light sound for an everyday moment.')
+        : chosen.trigger;
+    }
+    matched = chosen;
     if (isChinese(transcript) && !isChinese(reason)) {
       reason = chineseReactions[beat] || '这句配上这个音效正合适。';
     }

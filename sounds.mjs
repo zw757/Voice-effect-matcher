@@ -3,6 +3,7 @@
 // `phrases` list (multi-word, +5 each). Direct sound-name mention = +12.
 export const SOUNDS = [
   { name: "Vine Boom", slug: "vine-boom-1668034229162", file: "707db471-c834-494e-a3d9-ada985203ef6.mp3",
+    aliases: ["爆炸音效"],
     trigger: "Dramatically shocking news, big unexpected reveal, or wild statement out of nowhere",
     reason: "That deserves a boom.",
     keywords: ["boom","shocked","shocking","drama","dramatic","reveal","unexpected","suddenly","crazy","wild","insane"],
@@ -39,6 +40,7 @@ export const SOUNDS = [
     phrases: ["walked into a glass door","walked into the door","called the teacher mom","told my boss to relax","accidentally said","fell down the stairs","tripped on","slipped on a banana"]
   },
   { name: "Sad Violin", slug: "sad-violin-1642637531345", file: "a8379e2a-b401-4c52-8919-218cd5eea95e.mp3",
+    aliases: ["悲伤小提琴", "悲傷小提琴", "悲伤的小提琴", "悲傷的小提琴"],
     trigger: "Pathetic, self-pitying, minor failure, or complaining about a tiny problem",
     reason: "Cue the violins.",
     keywords: ["sad","lonely","alone","depressed","pathetic","miss","missing","miserable","crying","sob","sigh","heartbroken","upset"],
@@ -209,6 +211,7 @@ export const SOUNDS = [
     phrases: ["it's on","throw down","one v one","fight me","come at me","let's go","bring it","square up","catch these hands","run it back"]
   },
   { name: "Metal Pipe", slug: "metal-pipe-1678389121899", file: "ecdcfae5-aff2-40ed-8b7d-e506d037e33f.mp3",
+    aliases: ["钢管落地", "鋼管落地"],
     trigger: "Something dropped, fell, or collapsed loudly",
     reason: "*metal pipe falling*",
     keywords: ["dropped","fell","fallen","tripped","collaps*","tumble","slipped"],
@@ -275,39 +278,34 @@ export const SOUNDS = [
     phrases: ["only in ohio","ohio energy","this is ohio","very ohio"]
   },
 
-  // ─── Favorites (boosted in matching) ─────────────────────────────────
+  // ─── Favorites ─────────────────────────────────
   { name: "Fail Button", slug: "fail-button-1642297417965", file: "275402ab-6172-4944-a01a-32eb0084acb1.mp3",
     trigger: "Sad-trombone moment — a small failure, missed shot, or 'aw, dang it' flop",
     reason: "Fail. Trombone descends.",
-    boost: 3,
     keywords: ["fail*","flop","whiff","strike","miss","missed","blew it","botched","whomp"],
     phrases: ["didn't work","didnt work","big fail","epic fail","total fail","missed the shot","missed the goal","blew the interview","didn't make it","fell short"]
   },
   { name: "Rizz Sound Effect", slug: "rizz-sound-effect-1672180084293", file: "d74c40cc-7fbe-4157-a1e2-071d290e3850.mp3",
     trigger: "Smooth flex, pickup line, or self-confident charm — variant of Rizz",
     reason: "W rizz.",
-    boost: 3,
     keywords: ["rizz","rizzler","sigma","gigachad","mewing"],
     phrases: ["w rizz","l rizz","unspoken rizz","cooked her","cooked him","i'm him","im him"]
   },
   { name: "Indian Music", slug: "indian-1666048064876", file: "70360589-c856-4ad8-94ed-776c988776c5.mp3",
     trigger: "Bollywood entrance, festive dance moment, sudden vibrant celebration",
     reason: "Bollywood entrance music.",
-    boost: 3,
     keywords: ["bollywood","indian","dancing","wedding","henna","desi","bhangra"],
     phrases: ["dance party","my wedding","at the wedding","entered the room","made an entrance","dance break"]
   },
   { name: "Android Beep", slug: "android-beep-1668025154070", file: "cfa1f779-0954-4623-a7db-cc93a703a7f9.mp3",
     trigger: "Notification, text alert, or any digital ping",
     reason: "*notification beep*",
-    boost: 3,
     keywords: ["notification","ping","text","alert","dm","message","beep","buzz","ringtone"],
     phrases: ["got a text","got a notification","got an email","new message","just got pinged","slack message","slack ping","my phone went off","my phone buzzed"]
   },
   { name: "FAAA", slug: "faaa-1764039138098", file: "35f4997a-677c-4e79-a2b8-f33b688d5233.mp3",
     trigger: "Sudden chaotic outburst, scream of frustration, dramatic gasp",
     reason: "FAAAA.",
-    boost: 3,
     keywords: ["scream*","yell*","shriek","aaa","ahh","ahhh","ahhhh","wail*","outburst"],
     phrases: ["i screamed","i'm screaming","im screaming","wanted to scream","just lost it","losing it","flipped out","freaked out"]
   },
@@ -434,6 +432,7 @@ export const SOUNDS = [
     phrases: ["got eliminated", "back to the lobby"]
   },
   { name: "Crickets", slug: "crickets-meme-sound-button-1642297411038", file: "2d453464-1695-426d-bd73-544f55cb6723.mp3",
+    aliases: ["蟋蟀声", "蟋蟀聲"],
     trigger: "A joke lands in complete silence", keywords: ["silence", "awkward", "quiet"],
     phrases: ["nobody laughed", "anyone there"]
   },
@@ -634,6 +633,7 @@ export const SOUNDS = [
   { name: "With Great Power", slug: "with-great-power-1678208850600", file: "e63e4b7f-c70c-4290-b8c3-c5dc007fb5d7.mp3",
     beats: ["bravado"], trigger: "Someone treats a minor responsibility like a superhero origin story." },
   { name: "Applause Button", slug: "applause-cool-button-1642297406571", file: "a37ca98e-4559-4a5f-a673-f53b5c65f99c.mp3",
+    aliases: ["掌声", "掌聲"],
     beats: ["win"], trigger: "A standing ovation for clearing an extremely low bar." },
   { name: "Your Phone Linging", slug: "your-phone-linging-1702674242530", file: "87363de4-adf6-438c-8645-de4a2ec914c4.mp3",
     beats: ["awkward", "waiting"], trigger: "The silence is broken by the world's least discreet incoming call." },
@@ -741,8 +741,6 @@ export const SOUNDS = [
     beats: ["win"], trigger: "One tiny point awarded for getting something right." },
   { name: "Sad Hamster", slug: "sad-hamster-1708637647703", file: "ff36b56b-125f-44d7-997b-589bf11b82f4.mp3",
     beats: ["setback"], trigger: "A miniature tragedy for a miniature protagonist." },
-  { name: "Home Depot", slug: "home-depot-1661985200743", file: "6a9ad0e1-0026-45b4-8f55-16e5a71970c0.mp3",
-    beats: ["mundane", "bravado"], trigger: "A minor household fix gets its own industrious theme tune." },
   { name: "Shooting Stars", slug: "shooting-stars-1676927356984", file: "9c25a12c-733a-4495-83c5-20abbdae77f8.mp3",
     beats: ["surprise", "chaos"], trigger: "The moment someone mentally floats out of the scene." },
   { name: "John Pork Is Calling", slug: "john-pork-is-calling-1681739506110", file: "0d056725-508f-40c1-8d9b-f0e70f83a5e6.mp3",
@@ -776,6 +774,7 @@ export const SOUNDS = [
   { name: "Mario Coin", slug: "mario-coin-sound-1642465471690", file: "e642eff1-acec-4613-b87b-dffc44c9da13.mp3",
     beats: ["mundane", "win"], trigger: "A single game coin is the reward for this achievement." },
   { name: "Yoshi Mlem", slug: "yoshi-mlem-1678841931461", file: "76bcdb4f-fc74-4894-aacd-5927eb8dad55.mp3",
+    aliases: ["Yoshi", "Yoshi meme", "Yoshi mem", "Yohsi meme", "Yohsi mem", "耀西", "耀西音效", "耀西梗"],
     beats: ["mundane", "awkward", "chaos"], trigger: "A little cartoon interruption after an overly serious remark." },
   { name: "Weeeee", slug: "weeeee-1649799729372", file: "831ae7cb-82ce-4dc5-81ee-856973fc3d01.mp3",
     beats: ["win", "chaos"], trigger: "For the instant the situation stops being under anyone's control." },

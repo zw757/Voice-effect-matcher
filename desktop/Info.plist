@@ -9,5 +9,5 @@
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>LSUIElement</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>VoiceMatch listens to your voice to pick a sound effect. Click the pet to pause.</string>
-  <key>NSSpeechRecognitionUsageDescription</key><string>VoiceMatch transcribes English phrases to choose a matching sound. Your Mac may use Apple’s speech service.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>VoiceMatch transcribes English or Mandarin phrases to choose a matching sound. Your Mac may use Apple’s speech service.</string>
 </dict></plist>

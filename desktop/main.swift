@@ -24,11 +24,28 @@ private final class SpeechFeed {
     }
 }
 
+private enum ListeningLanguage: String, CaseIterable {
+    case bilingual = "bilingual"
+    case english = "en-US"
+    case mandarin = "zh-CN"
+
+    var title: String {
+        switch self {
+        case .bilingual: return "English + 普通话"
+        case .english: return "English"
+        case .mandarin: return "普通话 (Mandarin)"
+        }
+    }
+}
+
 final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let log = Logger(subsystem: "app.voicematch.desktop-pet", category: "Listening")
     private let pet = PetView(frame: NSRect(x: 0, y: 0, width: 222, height: 162))
     private var panel: NSPanel!
-    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    private var language = ListeningLanguage(rawValue: UserDefaults.standard.string(forKey: "ListeningLanguage") ?? "") ?? .bilingual
+    private var recognizer: SFSpeechRecognizer?
+    private var bilingual: BilingualSpeech?
+    private var isRecognizing: Bool { bilingual != nil || task != nil }
     private let engine = AVAudioEngine()
     private let js = JSContext()!
     private var task: SFSpeechRecognitionTask?
@@ -44,6 +61,8 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var loudUntil = Date.distantPast
     private var player: AVPlayer?
     private var playbackObservation: NSKeyValueObservation?
+    private var itemObservation: NSKeyValueObservation?
+    private var clipLimit: Any?
     private var playbackNotifications: [NSObjectProtocol] = []
     private var playbackTimeout: Timer?
     private var idleFailures = 0
@@ -89,6 +108,14 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: details.isEmpty ? pet.mood.rawValue : details, action: nil, keyEquivalent: "")
         menu.addItem(withTitle: active ? "Pause listening" : "Start listening",
                      action: #selector(toggle), keyEquivalent: "").target = self
+        let languages = NSMenu()
+        for option in ListeningLanguage.allCases {
+            let item = languages.addItem(withTitle: option.title, action: #selector(selectLanguage(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = option.rawValue
+            item.state = language == option ? .on : .off
+        }
+        menu.addItem(withTitle: "Listening language", action: nil, keyEquivalent: "").submenu = languages
         if pet.mood == .problem {
             for (name, pane) in [("Microphone Settings…", "Privacy_Microphone"),
                                  ("Speech Recognition Settings…", "Privacy_SpeechRecognition")] {
@@ -99,6 +126,14 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit VoiceMatch Pet", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    @objc private func selectLanguage(_ sender: NSMenuItem) {
+        guard let code = sender.representedObject as? String, let selected = ListeningLanguage(rawValue: code),
+              selected != language else { return }
+        language = selected
+        UserDefaults.standard.set(code, forKey: "ListeningLanguage")
+        if active { start() }
     }
 
     @objc private func openSettings(_ sender: NSMenuItem) {
@@ -156,6 +191,8 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engine.stop()
         if tapInstalled { engine.inputNode.removeTap(onBus: 0); tapInstalled = false }
         loudUntil = .distantPast
+        bilingual?.stop()
+        bilingual = nil
         clearPhrase()
         stopPlayback()
     }
@@ -175,6 +212,8 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         playbackTimeout?.invalidate()
         playbackTimeout = nil
         playbackObservation = nil
+        itemObservation = nil
+        if let clipLimit { player?.removeTimeObserver(clipLimit); self.clipLimit = nil }
         playbackNotifications.forEach(NotificationCenter.default.removeObserver)
         playbackNotifications.removeAll()
         player?.pause()
@@ -191,6 +230,20 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func listen() {
         clearSession()
         guard active else { return }
+        if language == .bilingual {
+            bilingual = BilingualSpeech(preview: { [weak self] text in
+                self?.pet.transcript = text
+            }, completed: { [weak self] text in
+                self?.pet.transcript = text
+                self?.react(text)
+            })
+            guard bilingual != nil else {
+                fail("English + 普通话 needs both on-device speech recognizers. Choose a single listening language to continue.")
+                return
+            }
+        } else {
+            recognizer = SFSpeechRecognizer(locale: Locale(identifier: language.rawValue))
+        }
         let input = engine.inputNode
         // Capture the default input directly. Clip playback uses a separate AVPlayer.
         let format = input.outputFormat(forBus: 0)
@@ -199,14 +252,17 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         let id = session
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [feed] buffer, _ in
-            feed.append(buffer)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [feed, bilingual] buffer, _ in
+            if bilingual == nil { feed.append(buffer) }
             guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
             var energy: Float = 0
             for i in 0..<Int(buffer.frameLength) { energy += samples[i] * samples[i] }
-            let loud = energy / Float(buffer.frameLength) > 0.018
+            let power = Double(energy) / Double(buffer.frameLength)
+            let loud = power > 0.018
+            let copy = bilingual == nil ? nil : BilingualSpeech.copy(buffer)
             DispatchQueue.main.async {
                 guard self.session == id else { return }
+                if let copy { bilingual?.accept(copy, rms: sqrt(power)) }
                 if !self.receivedAudio {
                     self.receivedAudio = true
                     self.log.info("Microphone frames received")
@@ -218,11 +274,12 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tapInstalled = true
         do { try engine.start() }
         catch { fail("Couldn’t start the microphone. Check Sound Settings and retry."); return }
-        recognizeNextPhrase()
+        if bilingual == nil { recognizeNextPhrase() }
+        else { updateListeningMood() }
     }
 
     private func updateListeningMood() {
-        guard active, player == nil, playbackTimeout == nil, task != nil else { return }
+        guard active, player == nil, playbackTimeout == nil, isRecognizing else { return }
         let mood: PetMood = Date() < loudUntil ? .shouting : .listening
         if pet.mood != mood { show(mood) }
     }
@@ -231,7 +288,7 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         clearPhrase()
         guard active else { return }
         guard let recognizer, recognizer.isAvailable else {
-            fail("English speech recognition is unavailable. Click to retry.")
+            fail("\(language.title) speech recognition is unavailable. Click to retry or change the listening language.")
             return
         }
         let request = SFSpeechAudioBufferRecognitionRequest()
@@ -273,33 +330,41 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func react(_ phrase: String) {
-        recognizeNextPhrase()
+        if bilingual == nil { recognizeNextPhrase() }
         guard active else { return }
-        stopPlayback()
-        let id = playbackID
         guard let sound = js.objectForKeyedSubscript("matchPhrase")?.call(withArguments: [phrase]),
               let file = sound.forProperty("file")?.toString(), let name = sound.forProperty("name")?.toString(),
               let url = URL(string: "https://soundbuttonsworld.com/sounds/")?.appendingPathComponent(file) else {
             fail("Couldn’t select a sound. Rebuild the pet and try again.")
             return
         }
+        let retryURL = URL(string: "https://voice-effect-matcher.vercel.app/audio/")?.appendingPathComponent(file)
+        playClip(name, at: url, retryURL: retryURL)
+    }
+
+    private func playClip(_ name: String, at url: URL, retryURL: URL?) {
+        stopPlayback()
+        let id = playbackID
         show(.choosing, "Loading clip", detail: name)
         let item = AVPlayerItem(url: url)
-        item.forwardPlaybackEndTime = CMTime(seconds: 4, preferredTimescale: 600)
         let output = AVPlayer(playerItem: item)
         player = output
         func done(_ failed: Bool) {
             guard playbackID == id else { return }
+            if failed, let retryURL {
+                playClip(name, at: retryURL, retryURL: nil)
+                return
+            }
             stopPlayback()
             if failed {
                 show(.waiting, "Clip unavailable", detail: "Couldn’t play " + name)
                 playbackTimeout = Timer.scheduledTimer(withTimeInterval: 1.4, repeats: false) { [weak self] _ in
                     guard let self else { return }
                     self.playbackTimeout = nil
-                    if self.task == nil { self.show(.waiting, "Reconnecting") }
+                    if !self.isRecognizing { self.show(.waiting, "Reconnecting") }
                     else { self.updateListeningMood() }
                 }
-            } else if task == nil {
+            } else if !isRecognizing {
                 show(.waiting, "Reconnecting")
             } else {
                 updateListeningMood()
@@ -309,6 +374,12 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             playbackNotifications.append(NotificationCenter.default.addObserver(forName: event, object: item, queue: .main) { _ in
                 done(event == AVPlayerItem.failedToPlayToEndTimeNotification)
             })
+        }
+        clipLimit = output.addBoundaryTimeObserver(forTimes: [NSValue(time: CMTime(seconds: 4, preferredTimescale: 600))], queue: .main) {
+            done(false)
+        }
+        itemObservation = item.observe(\.status, options: [.initial, .new]) { item, _ in
+            if item.status == .failed { DispatchQueue.main.async { done(true) } }
         }
         playbackObservation = output.observe(\.timeControlStatus, options: [.new]) { output, _ in
             DispatchQueue.main.async {
