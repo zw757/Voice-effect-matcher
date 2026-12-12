@@ -12,3 +12,8 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Local API credentials
+.env
+.vercel
+.env*
