@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "node build.mjs",
+  "outputDirectory": "dist",
+  "rewrites": [
+    { "source": "/audio/:file", "destination": "/api/audio?file=:file" }
+  ],
+  "headers": [
+    { "source": "/match-rules.mjs", "headers": [{ "key": "Content-Type", "value": "application/javascript; charset=utf-8" }] },
+    { "source": "/sounds.mjs", "headers": [{ "key": "Content-Type", "value": "application/javascript; charset=utf-8" }] }
+  ]
+}

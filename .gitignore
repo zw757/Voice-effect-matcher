@@ -17,3 +17,6 @@ Thumbs.db
 .env
 .vercel
 .env*
+
+# Local macOS pet build
+/build/

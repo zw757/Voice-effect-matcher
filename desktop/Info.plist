@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>app.voicematch.desktop-pet</string>
+  <key>CFBundleName</key><string>VoiceMatch Pet</string>
+  <key>CFBundleExecutable</key><string>VoiceMatchPet</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>VoiceMatch listens to your voice to pick a sound effect. Click the pet to pause.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>VoiceMatch transcribes English phrases to choose a matching sound. Your Mac may use Apple’s speech service.</string>
+</dict></plist>

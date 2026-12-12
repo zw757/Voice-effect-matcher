@@ -314,8 +314,6 @@
       letter-spacing: -0.005em;
     }
 
-    #installSpeech { margin-top: 12px; }
-    #installSpeech[hidden] { display: none; }
 
     /* ─── History ─── */
     .history {
@@ -409,8 +407,8 @@
           </div>
         </div>
 
-        <div class="status muted" id="status">Tap the orb to start listening</div>
-        <div class="transcript" id="transcript"></div>
+        <div class="status muted" id="status" role="status">Tap the orb to start listening</div>
+        <div class="transcript" id="transcript" dir="auto">English + 普通话 · Speech sent to OpenAI when enabled</div>
 
         <!-- Pill input -->
         <form class="pill" id="textForm" autocomplete="off">
@@ -438,7 +436,6 @@
         </form>
 
         <div class="error" id="error" role="alert"></div>
-        <button type="button" id="installSpeech" class="btn btn-secondary" hidden>Download on-device English speech</button>
 
     </section>
 
@@ -469,40 +466,30 @@
 
   <script type="module">
     import { SOUNDS } from "./sounds.mjs";
+    import { createLocalMatcher } from "./match-rules.mjs";
 
     // ─── Sound library (verified soundbuttonsworld file UUIDs) ───────────────
     const SOUND_BASE = "./audio/";
     const PAGE_BASE  = "https://soundbuttonsworld.com/sound-button/";
 
-    // Mark the rest of the favorites (already in the library) as boosted.
-    {
-      const FAVORITE_SLUGS = new Set([
-        "metal-pipe-1678389121899",
-        "stop-the-cap-1670611694609",
-        "taco-bell-bong-1663184624955",
-        "goofy-ahh-laugh-1668034461376",
-        "sad-violin-1642637531345",
-        "ahhhhh-1663858639507",
-        "bruh-1664311555876",
-      ]);
-      for (const s of SOUNDS) if (FAVORITE_SLUGS.has(s.slug)) s.boost = 3;
-    }
-
     // ─── State ────────────────────────────────────────────────────────────────
     let isListening = false;
-    let recognition = null;
+    let recognizer = null;
+    let speechController = null;
+    let audioProcessor = null;
     let currentAudio = null;
     const history = [];
     const matchCounts = new Map();
+    const matcher = createLocalMatcher(SOUNDS, history, matchCounts);
     const previousSentences = [];
     const segmenter = typeof Intl.Segmenter === 'function'
       ? new Intl.Segmenter('en', { granularity: 'sentence' }) : null;
-    let latestInput = 0;
+    let pendingMatch = null;
 
     function captureInput(text) {
       const sentences = segmenter
         ? Array.from(segmenter.segment(text), part => part.segment.trim())
-        : text.split(/(?<=[.!?])\s+/);
+        : text.split(/(?<=[.!?])\s+|(?<=[。！？])\s*/).filter(Boolean);
       const transcript = sentences.pop();
       const context = previousSentences.concat(sentences).slice(-4).map(sentence => sentence.slice(-300));
       previousSentences.splice(0, previousSentences.length, ...context.slice(-3), transcript.slice(-300));
@@ -512,78 +499,103 @@
     const $ = (id) => document.getElementById(id);
 
     // ─── Speech recognition ───────────────────────────────────────────────────
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    const localOptions = { langs: ['en-US'], processLocally: true };
-    let localReady = false;
-    const installSpeech = $("installSpeech");
-
-    async function checkLocalSpeech() {
-      if (!SR?.available || !('processLocally' in SR.prototype)) return;
+    async function checkSpeechMode() {
       try {
-        const availability = await SR.available(localOptions);
-        localReady = availability === 'available';
-        installSpeech.hidden = !(SR.install && ['downloadable', 'downloading'].includes(availability));
-      } catch { /* The browser's default recognizer can still be used. */ }
+        const response = await fetch('/api/transcribe', { signal: AbortSignal.timeout(5000) });
+        return response.ok && (await response.json()).available === true;
+      } catch {
+        return false;
+      }
     }
 
-    installSpeech.addEventListener('click', async () => {
-      stopListening();
-      hideError();
-      installSpeech.disabled = true;
-      installSpeech.textContent = 'Downloading English speech…';
-      try {
-        if (!await SR.install(localOptions)) throw new Error();
-        localReady = true;
-        installSpeech.hidden = true;
-        setStatus('English speech is ready — tap the orb to listen', 'muted');
-      } catch {
-        showError("The browser couldn’t install English speech. Try the download again, or type a phrase.");
-      } finally {
-        installSpeech.disabled = false;
-        installSpeech.textContent = 'Download on-device English speech';
-      }
+    let automatic = false;
+    const speechReady = checkSpeechMode().then(available => {
+      automatic = available;
+      if (!isListening && !pendingMatch && !history.length) showSpeechHint();
     });
 
-    function initRecognition() {
-      const session = new SR();
-      recognition = session;
-      if (localReady) session.processLocally = true;
-      recognition.continuous = true;       // keep listening until user taps stop
-      recognition.interimResults = true;
-      recognition.lang = 'en-US';
+    function showSpeechHint() {
+      setTranscript(automatic ? 'English + 普通话 · Speech sent to OpenAI' : 'English · On-device speech recognition');
+    }
 
-      recognition.onresult = (e) => {
-        if (!isListening || recognition !== session) return;
-        for (let i = e.resultIndex; i < e.results.length; i++) {
-          const r = e.results[i];
-          const text = r[0].transcript.trim();
-          setTranscript(text);
-          if (r.isFinal && text) scheduleMatch(captureInput(text));
+    function listeningStatus() {
+      setStatus(automatic ? 'Listening in English or Mandarin — tap to stop' : 'Listening in English — tap to stop', 'listening');
+    }
+
+    function connectTranscription(processor, rate) {
+      const controller = new AbortController();
+      speechController = controller;
+      const { signal } = controller;
+      // Serialize clips so a fast second response can't overtake its context.
+      const clips = [];
+      async function drain() {
+        while (clips.length && !signal.aborted) {
+          setStatus('Transcribing… tap to stop', 'listening');
+          const response = await fetch('/api/transcribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream', 'X-Sample-Rate': String(rate) },
+            body: clips[0],
+            signal: AbortSignal.any([signal, AbortSignal.timeout(20000)])
+          });
+          if (!response.ok) throw new Error('Transcription unavailable');
+          const { text, language } = await response.json();
+          if (signal.aborted) return;
+          if (text) {
+            setTranscript(text, language);
+            findMatch(captureInput(text));
+          } else {
+            listeningStatus();
+          }
+          clips.shift();
         }
-      };
-
-      recognition.onerror = (e) => {
-        if (!isListening || recognition !== session || e.error === 'no-speech') return;
-        stopListening();
-        if (e.error === 'not-allowed') {
-          showError("Speech input was blocked. Allow microphone access for this site and this browser in your system settings.");
-        } else if (['network', 'service-not-allowed', 'language-not-supported'].includes(e.error)) {
-          const next = installSpeech.hidden ? 'Try again or type a phrase.' : 'Try downloading on-device English speech below.';
-          showError("The browser’s speech service is unavailable. " + next);
-        } else if (e.error === 'audio-capture') {
-          showError("The speech service couldn’t open your microphone. Check your input device and try again.");
-        } else {
-          showError(`Speech input stopped (${e.error}). Tap the orb to try again.`);
+      }
+      processor.port.onmessage = ({ data }) => {
+        if (signal.aborted) return;
+        if (clips.length >= 4) {
+          stopListening();
+          showError('Transcription fell behind. Tap the orb to restart.');
+          return;
         }
+        clips.push(data);
+        if (clips.length === 1) drain().catch(() => {
+          if (signal.aborted) return;
+          stopListening();
+          automatic = false;
+          showSpeechHint();
+          showError('Automatic transcription is unavailable. Tap for on-device English or reload to retry both languages.');
+        });
       };
+    }
 
-      session.onend = () => {
-        setTimeout(() => {
-          if (!isListening || recognition !== session) return;
-          try { session.start(); }
-          catch { stopListening(); showError("Speech input stopped. Tap the orb to try again."); }
-        }, 120);
-      };
+    let modelPromise;
+    async function loadSpeechModel() {
+      if (!window.Vosk) {
+        await new Promise((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = '/speech/vosk-0.0.8.js';
+          script.crossOrigin = 'anonymous';
+          script.integrity = 'sha384-nqyY8clHf93uBYFkgkACShMTuvE3U57yXSJaf0Ws+XgzcoUe6OB/1BiOfHqKOWeg';
+          script.onload = resolve;
+          script.onerror = () => reject(new Error("Couldn’t load the speech engine. Check your connection and tap to retry."));
+          document.head.append(script);
+        });
+      }
+      const model = new Vosk.Model(new URL('/speech/english-0.15.tar.gz', location.href).href, -1);
+      return new Promise((resolve, reject) => {
+        function failed() {
+          clearTimeout(timer);
+          model.terminate();
+          reject(new Error("Couldn’t load English speech. Check your connection and tap to retry."));
+        }
+        const timer = setTimeout(failed, 120000);
+        model.addEventListener('error', failed, { once: true });
+        model.on('load', event => {
+          clearTimeout(timer);
+          model.removeEventListener('error', failed);
+          if (event.result) resolve(model);
+          else failed();
+        });
+      });
     }
 
     // ─── Pending-match scheduler ──────────────────────────────────────────────
@@ -602,7 +614,6 @@
 
     // ─── Listening ────────────────────────────────────────────────────────────
     function toggleListening() {
-      if (installSpeech.disabled) return;
       if (isListening) stopListening();
       else startListening();
     }
@@ -626,16 +637,11 @@
       for (const bar of voiceBars) bar.style.removeProperty('--voice-rise');
     }
 
-    function connectMeter(stream) {
-      meterStream = stream;
-      if (!meterContext) {
-        stopMeter();
-        return;
-      }
+    function connectMeter(source) {
       const analyser = meterContext.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.65;
-      meterContext.createMediaStreamSource(stream).connect(analyser);
+      source.connect(analyser);
       const spectrum = new Float32Array(analyser.frequencyBinCount);
       // Low voice fundamentals through the upper consonant range.
       const edges = [80, 260, 750, 2000, 6000].map(hz =>
@@ -664,65 +670,104 @@
         showError("Open VoiceMatch on localhost or HTTPS to use the microphone.");
         return;
       }
-      if (!SR) {
-        showError("This browser doesn’t provide speech recognition. Type a phrase or open VoiceMatch in Chrome.");
+      const AudioEngine = window.AudioContext || window.webkitAudioContext;
+      if (!AudioEngine || !window.AudioWorkletNode || !navigator.mediaDevices?.getUserMedia) {
+        showError("This browser doesn’t support live voice input here. Try the text field.");
         return;
       }
       const attempt = ++listenAttempt;
       isListening = true;
       setOrbState('listening');
       setStatus('Waiting for microphone access — tap to cancel', 'listening');
+      setTranscript('');
       try {
-        if (navigator.mediaDevices?.getUserMedia) {
-          const AudioEngine = window.AudioContext || window.webkitAudioContext;
-          if (AudioEngine && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-            // Resume from the user's tap, before the permission prompt.
-            try {
-              meterContext = new AudioEngine();
-              meterContext.resume().catch(() => {});
-            } catch { /* Speech recognition can still run without a meter. */ }
-          }
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          if (attempt !== listenAttempt) {
-            stream.getTracks().forEach(track => track.stop());
-            return;
-          }
-          try { connectMeter(stream); } catch { stopMeter(); }
+        // Start the audio context inside the tap, before a permission or network wait.
+        const context = new AudioEngine();
+        meterContext = context;
+        const resumed = context.resume();
+        // Attach a handler immediately in case the user cancels during the prompt.
+        resumed.catch(() => {});
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+        });
+        if (attempt !== listenAttempt) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
         }
-        initRecognition();
-      } catch (e) {
+        meterStream = stream;
+        await Promise.all([speechReady, context.audioWorklet.addModule('/speech-processor.js'), resumed]);
+        if (attempt !== listenAttempt) return;
+        const source = context.createMediaStreamSource(stream);
+        const processor = new AudioWorkletNode(context, 'voice-input', {
+          processorOptions: { auto: automatic }
+        });
+        audioProcessor = processor;
+        if (automatic) {
+          connectTranscription(processor, context.sampleRate);
+        } else {
+          setStatus('Preparing English speech… first use downloads about 45 MB', 'listening');
+          modelPromise ??= loadSpeechModel().catch(error => {
+            modelPromise = null;
+            throw error;
+          });
+          const model = await modelPromise;
+          if (attempt !== listenAttempt) return;
+          const session = new model.KaldiRecognizer(context.sampleRate);
+          recognizer = session;
+          function receive(text, final) {
+            if (recognizer !== session || !text?.trim()) return;
+            setTranscript(text);
+            if (final) scheduleMatch(captureInput(text));
+          }
+          session.on('partialresult', event => receive(event.result.partial, false));
+          session.on('result', event => receive(event.result.text, true));
+          session.on('error', () => {
+            if (recognizer !== session) return;
+            stopListening();
+            showError("Speech recognition stopped. Tap the orb to try again.");
+          });
+          processor.port.onmessage = event => {
+            if (recognizer === session) session.acceptWaveformFloat(event.data, context.sampleRate);
+          };
+        }
+        stream.getAudioTracks()[0].onended = () => {
+          if (attempt !== listenAttempt) return;
+          stopListening();
+          showError('Microphone disconnected. Tap to reconnect.');
+        };
+        source.connect(processor);
+        processor.connect(context.destination);
+        if (!matchMedia('(prefers-reduced-motion: reduce)').matches) connectMeter(source);
+        listeningStatus();
+      } catch (error) {
         if (attempt !== listenAttempt) return;
         stopListening();
-        if (e.name === 'NotAllowedError' || e.name === 'SecurityError') {
-          showError("Microphone access was blocked. Allow it for this site and for this browser in your system settings.");
-        } else if (e.name === 'NotFoundError') {
-          showError("No microphone was found. Connect or select an input device and try again.");
-        } else {
-          showError(`Couldn't open the microphone (${e.name}). Check your input device and try again.`);
-        }
-        return;
-      }
-
-      setOrbState('listening');
-      setStatus('Listening — tap orb to stop', 'listening');
-      setTranscript('');
-
-      try {
-        recognition.start();
-      } catch (e) {
-        console.error('recognition.start() failed:', e);
-        showError("Couldn't start the mic: " + e.message + ". Try refreshing the page.");
-        stopListening();
+        if (error.name === 'NotAllowedError') showError("Allow microphone access in your browser and system settings, then tap again.");
+        else if (error.name === 'NotFoundError') showError("No microphone was found. Connect or select an input device and try again.");
+        else showError(error.message || "Couldn’t start speech recognition. Tap to retry.");
       }
     }
     function stopListening() {
-      if (recognition) recognition.onend = null;
+      if (isListening && pendingMatch) {
+        pendingMatch.abort();
+        pendingMatch = null;
+        $("result").classList.remove('visible');
+        setOrbState('');
+        setStatus('Tap the orb to start listening', 'muted');
+      }
+      speechController?.abort();
+      speechController = null;
+      if (audioProcessor) {
+        audioProcessor.port.onmessage = null;
+        audioProcessor.disconnect();
+        audioProcessor = null;
+      }
+      recognizer?.remove();
+      recognizer = null;
       listenAttempt++;
       isListening = false;
       stopMeter();
       cancelPendingMatch();
-      try { recognition?.stop(); } catch(e) {}
-      recognition = null;
       // Don't clear orb if processing/playing took over
       if ($("orbWrap").classList.contains('listening')) setOrbState('');
       if ($("status").classList.contains('listening')) setStatus('Tap the orb to start listening', 'muted');
@@ -741,7 +786,8 @@
       el.textContent = text;
       el.className = 'status ' + cls;
     }
-    function setTranscript(text) {
+    function setTranscript(text, language) {
+      $("transcript").lang = /\p{Script=Han}/u.test(text) ? 'zh' : language || 'en';
       $("transcript").textContent = text || '';
     }
     function showError(msg) {
@@ -753,7 +799,8 @@
 
     // ─── Matching ─────────────────────────────────────────────────────────────
     async function findMatch({ transcript, context }) {
-      const id = ++latestInput;
+      pendingMatch?.abort();
+      pendingMatch = null;
       setOrbState('processing');
       setStatus('Thinking…', 'processing');
       $("result").classList.add('visible');
@@ -762,24 +809,21 @@
       $("playBtn").style.display = 'none';
       $("sourceBtn").style.display = 'none';
 
-      const requested = normalizeTitle(transcript).replace(/^play (?:the sound )?/, '');
-      const named = SOUNDS.find(sound => normalizeTitle(sound.name) === requested);
-      if (named && (requested !== 'lol' || /^play\s/i.test(transcript.trim()))) {
-        showResult(named, "You asked for this sound.", transcript);
-        return;
-      }
-      if (isLaughing(transcript)) {
-        const laugh = pickFresh(laughSounds);
-        showResult(laugh, "Heard you laughing.", transcript);
+      const direct = matcher.direct(transcript);
+      if (direct) {
+        showResult(direct.matched, direct.reason, transcript);
         return;
       }
 
       let matched;
       let reason;
       let beat;
+      pendingMatch = new AbortController();
+      const { signal } = pendingMatch;
       try {
         const res = await fetch("/api/match", {
           method: "POST",
+          signal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ transcript, context, recent: history.map(item => item.sound.slug) })
         });
@@ -790,16 +834,13 @@
         reason = result.reason;
         beat = result.beat;
       } catch (e) {
-        ({ matched, reason, beat } = localMatch(transcript, context));
+        if (signal.aborted) return;
+        ({ matched, reason, beat } = matcher.localMatch(transcript, context));
       }
 
-      if (id !== latestInput) return;
-      const options = SOUNDS.filter(sound => sound !== matched && sound.beats?.includes(beat));
-      if (options.length && (!matched || history.some(item => item.sound === matched) || Math.random() < 0.75)) {
-        matched = pickFresh(options);
-        reason = matched.trigger;
-      }
-      if (!matched) matched = pickFresh(SOUNDS);
+      if (signal.aborted) return;
+      pendingMatch = null;
+      ({ matched, reason } = matcher.finish({ matched, reason, beat }, transcript));
       showResult(matched, reason || trollFallback(transcript, matched), transcript);
     }
 
@@ -819,168 +860,12 @@
       return trolls[Math.floor(Math.random() * trolls.length)];
     }
 
-    // Index sounds by slug for readable rule lookups
-    const idxOf = (slug) => SOUNDS.findIndex(s => s.slug === slug);
-    const normalizeTitle = text => text.toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
-    const laughSounds = SOUNDS.filter(sound => sound.beats?.includes('laugh') || ['Goofy Ahh Laugh', 'Sitcom Laugh Track', 'Scooby Laugh', 'LOL'].includes(sound.name));
-
-    function pickFresh(sounds) {
-      const age = sound => {
-        const i = history.findIndex(item => item.sound.slug === sound.slug);
-        return i < 0 ? Infinity : i;
-      };
-      const oldest = Math.max(...sounds.map(age));
-      const choices = sounds.filter(sound => age(sound) === oldest);
-      const count = sound => matchCounts.get(sound.slug) || 0;
-      const lowest = Math.min(...choices.map(count));
-      const underplayed = choices.filter(sound => count(sound) === lowest);
-      return underplayed[Math.floor(Math.random() * underplayed.length)];
-    }
-
-    // A standalone laugh is a reaction. Keep the setup in a sentence like "nobody laughed."
-    function isLaughing(text) {
-      return /^(?:(?:ha+\s*){2,}|(?:he+\s*){2,}|lol+|lmao+|lmfao+|rofl|lulz|(?:im )?(?:dying laughing|cracking up))$/.test(normalizeTitle(text));
-    }
-
-    // Score a single sound against the user's text.
-    //   sound-name mention   = 12 pts (e.g. user literally says "rizz")
-    //   phrase match         =  5 pts each
-    //   keyword (whole word) =  1 pt each
-    function scoreSound(text, sound) {
-      const padded = ' ' + text.toLowerCase().replace(/[^\w\s'-]/g, ' ').replace(/\s+/g, ' ') + ' ';
-      let score = 0;
-
-      const nameLower = ' ' + sound.name.toLowerCase() + ' ';
-      if (padded.includes(nameLower)) score += 12;
-
-      for (const phrase of (sound.phrases || [])) {
-        if (padded.includes(' ' + phrase + ' ') ||
-            padded.includes(' ' + phrase) ||
-            padded.includes(phrase + ' ')) {
-          score += 5;
-        }
-      }
-
-      const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      for (const kw of (sound.keywords || [])) {
-        // Trailing "*" means stem match — e.g. "crash*" hits crash, crashed, crashing.
-        if (kw.endsWith('*')) {
-          const stem = kw.slice(0, -1);
-          if (new RegExp('\\b' + escape(stem) + '\\w*', 'i').test(text)) score += 1;
-        } else {
-          if (new RegExp('\\b' + escape(kw) + '\\b', 'i').test(text)) score += 1;
-        }
-      }
-
-      // Favorite boost — only counts when the sound has at least one organic
-      // hit, so favorites win narrow ties without overriding stronger matches
-      // and without firing when no signal exists at all.
-      if (score > 0 && sound.boost) score += sound.boost;
-
-      return score;
-    }
-
-    // A recent match needs a stronger cue to beat another relevant clip.
-    function bestKeywordMatch(text) {
-      let bestScore = -Infinity;
-      let choices = [];
-      for (const sound of SOUNDS) {
-        const score = scoreSound(text, sound);
-        if (!score) continue;
-        const recent = history.some(item => item.sound.slug === sound.slug);
-        const adjusted = recent ? score - 4 : score;
-        if (adjusted > bestScore) {
-          bestScore = adjusted;
-          choices = [];
-        }
-        if (adjusted === bestScore) choices.push(sound);
-      }
-      return choices.length ? pickFresh(choices) : null;
-    }
-
-    function keywordMatch(text) {
-      // Tier 1: keyword/phrase scoring across every sound.
-      const best = bestKeywordMatch(text);
-      if (best) return { matched: best, reason: best.reason || best.trigger.replace(/\.?$/, '.') };
-
-      // Tier 2: sentiment-based fallback — much better than pure random.
-      const sentiment = sentimentMatch(text);
-      if (sentiment) return sentiment;
-
-      // Nothing scored — caller falls back to random.
-      return { matched: null, reason: '' };
-    }
-
-    function localMatch(transcript, context) {
-      const current = keywordMatch(transcript);
-      const followUp = /^(?:(?:and|but|then|so) )*(?:it happened again|it did|same thing|the same thing|again|me too|that too)(?: again)?$/.test(normalizeTitle(transcript));
-      if (followUp || (!current.matched && /\b(it|that|those|they|this|he|she)\b/i.test(transcript))) {
-        for (let i = context.length - 1; i >= 0; i--) {
-          const earlier = keywordMatch(context[i]);
-          if (earlier.matched) return { ...earlier, beat: localBeat(context[i], earlier.matched) };
-        }
-      }
-      return { ...current, beat: localBeat(transcript, current.matched) };
-    }
-
-    function localBeat(text, matched) {
-      const cues = [
-        ['literal', /\b(funeral|grie(f|ving)|died|passed away|hospital|depressed|heartbroken)\b/i],
-        ['awkward', /\b(awkward|silence|embarrass\w*|nobody laughed|left me on read|wrong chat|wrong person)\b/i],
-        ['setback', /\b(sad|disappointed|dropped|spilled|forgot|lost|failed|missed|ruined|burnt|flopped|ran out)\b/i],
-        ['bravado', /\b(watch this|i got this|best ever|too easy|built different|genius|legend|flex)\b/i],
-        ['waiting', /\b(waiting|forever|still loading|bored|taking ages|any minute)\b/i],
-        ['win', /\b(finally|won|finished|nailed|managed|did it|happy|excited|proud|yay)\b/i],
-        ['surprise', /\b(what|surpris\w*|unexpected|shocked|plot twist|oh my gosh|no way)\b/i],
-        ['chaos', /\b(chaos|chaotic|absurd|ridiculous|mess|wild|everywhere|somehow)\b/i],
-        ['suspense', /\b(nervous|deadline|about to|suspense|here goes|wish me luck)\b/i],
-        ['mundane', /\b(socks|laundry|email|dishes|breakfast|toothbrush|groceries|sandwich|coffee)\b/i]
-      ];
-      return cues.find(([, pattern]) => pattern.test(text))?.[0] || matched?.beats?.[0] || (matched ? 'literal' : 'mundane');
-    }
-
-    // Lightweight sentiment routing for inputs that miss every keyword.
-    // Picks a sound that matches the emotional tone instead of going random.
-    function sentimentMatch(text) {
-      const t = ' ' + text.toLowerCase() + ' ';
-      const has = (re) => re.test(t);
-
-      const buckets = [
-        // [test, sound slug, reason]
-        [/\b(happy|excited|stoked|thrilled|pumped|hyped|love|loved|loving|great|good|nice|wonderful|yay|yes+|woohoo|let'?s? go)\b/,
-         "ahhhhh-1663858639507", "Felt the joy in your message — hype response engaged."],
-        [/\b(sad|cry|crying|cried|tear|tears|depress\w*|miserable|lonely|alone|hurt|hurts|miss|missed|missing|broken|heartbroken)\b/,
-         "sad-violin-1642637531345", "Feels detected — cueing the violins."],
-        [/\b(angry|mad|furious|pissed|rage|raging|hate|hated|annoyed|frustrat\w*)\b/,
-         "get-out-tuco-1713706345464", "Big mad energy — kicking it out, Tuco-style."],
-        [/\b(what|why|how|huh|confus\w*|wait|weird|strange|wtf)\b/,
-         "wait-what-1669059468952", "Couldn't tell what you meant — neither could I."],
-        [/\b(hungry|starving|food|eat|ate|eating|snack|meal|breakfast|lunch|dinner)\b/,
-         "minecraft-eating-1671129126604", "Heard food — *munch munch*."],
-        [/\b(buy|bought|paid|pay|spend|spent|expensive|cheap|broke|cash|money|dollar|price|cost)\b/,
-         "apple-pay-1747322427448", "Money words detected — Apple Pay says yes."],
-        [/\b(error|bug|broke|broken|crash\w*|glitch\w*|fail\w*|stopped working|not working)\b/,
-         "error-1669062015100", "Sounds like something broke."],
-        [/\b(scared|afraid|terrif\w*|creep\w*|spook\w*|haunt\w*|ghost|nightmare)\b/,
-         "fnaf-music-box-1-minute-1684885636708", "Spooky vibes — something is watching."],
-        [/\b(boring|bored|meh|whatever|fine|tired|exhaust\w*)\b/,
-         "we-do-not-care-1670161970808", "Felt that flat energy — we do not care."],
-      ];
-
-      for (const [re, slug, reason] of buckets) {
-        if (has(re)) {
-          const i = idxOf(slug);
-          if (i >= 0) return { matched: SOUNDS[i], reason };
-        }
-      }
-      return null;
-    }
-
     // ─── Show & play result ───────────────────────────────────────────────────
     function showResult(sound, reason, transcript) {
       const bars = '<span class="audio-bars" id="audioBars"><span></span><span></span><span></span><span></span></span>';
       $("resultName").innerHTML = bars + ' <span>' + escapeHTML(sound.name) + '</span>';
       $("resultReason").textContent = reason;
+      $("resultReason").lang = /\p{Script=Han}/u.test(reason) ? 'zh' : 'en';
       $("playBtn").style.display = 'inline-flex';
       $("sourceBtn").style.display = 'inline-flex';
       $("sourceBtn").href = PAGE_BASE + sound.slug;
@@ -1015,7 +900,7 @@
         // listening look instead of going idle.
         if (isListening) {
           setOrbState('listening');
-          setStatus('Listening — tap orb to stop', 'listening');
+          listeningStatus();
         } else {
           setOrbState('');
           setStatus('Tap the orb to start listening', 'muted');
@@ -1086,8 +971,6 @@
       findMatch(captureInput(text));
     });
 
-    // ─── Init ─────────────────────────────────────────────────────────────────
-    checkLocalSpeech();
   </script>
 </body>
 </html>
