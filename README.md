@@ -14,7 +14,7 @@ The matcher tries, in order:
 - **Named requests** — type or say “play” followed by a clip title to select it directly.
 - **Laugh detection** — a standalone laugh rotates among cartoon, crowd and meme laughs. A sentence like “nobody laughed” goes through the normal matcher.
 - **AI matching** — with a key configured, the local server sends the current sentence, up to four preceding sentences, the catalog and recent match names to OpenAI’s GPT-6 Luna. Spoken and typed sentences share one memory in the current tab. Refreshing clears it. The matcher uses earlier sentences to interpret follow-ups and favors a fresh clip when several fit. If the request fails or the key is blank, the browser uses local rules and can look back for simple follow-ups.
-- **Sound variety** — everyday speech rotates through six light clips. Clear cues such as a win, an awkward silence, or a refusal open a different set of reactions. Among eligible clips, the matcher favors the least recent and then the least played. The fish remembers its last twelve clips and the web page remembers six. Named requests and replay select the exact clip.
+- **Sound variety** — everyday speech rotates through four light clips. Clear cues such as a win, an awkward silence, or a refusal open a different set of reactions. Among eligible clips, the matcher favors the least recent and then the least played. The fish remembers its last twelve clips and the web page remembers six. Named requests and replay select the exact clip.
 - **Keyword and phrase scoring** — local matching scores sound-name mentions, whole phrases and keywords from the [catalog](sounds.mjs). A recent clip needs a stronger cue to win the keyword match.
 
 ## Run locally
@@ -37,7 +37,7 @@ Without a key, the first microphone tap loads the on-device English recognizer (
 
 Open **build/VoiceMatch Pet.app** to put the animated headphone fish on your desktop. To build and open it from a checkout, run `npm run pet` on a Mac with Node.js and the Xcode Command Line Tools. Use `npm run pet:build` to build the app by itself. After building, the app runs independently of the browser and Node server.
 
-On first launch, allow Microphone and Speech Recognition. The fish defaults to **English + 普通话**. It checks each phrase with both on-device recognizers after a short pause. The live text can change as it settles on a language. Right-click the fish and open **Listening language** to choose bilingual, English, or Mandarin. The choice is saved between launches. Try “请播放悲伤小提琴” or “播放耀西”. Try saying “play Vine Boom.” Its mouth opens wide when you speak loudly, and it bobs to the beat while a clip plays. The microphone and live transcript stay active during playback. Finish another phrase to switch to its sound.
+On first launch, allow Microphone and Speech Recognition. The fish starts in English by default. To switch manually, right-click the fish and choose **Listening language → English** or **普通话 (Mandarin)**. The choice is saved between launches. Try “请播放悲伤小提琴” or “播放耀西”. Try saying “play Vine Boom.” Its mouth opens wide when you speak loudly, and it bobs to the beat while a clip plays. The microphone and live transcript stay active during playback. Finish another phrase to switch to its sound.
 
 Click the fish to pause or resume, drag it to move, and right-click it or open the fish menu to quit. The desktop app uses the shared local sound-matching rules. Apple Speech transcribes on-device when available and may use Apple’s speech service otherwise. Sound playback requires internet access.
 

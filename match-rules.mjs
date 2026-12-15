@@ -1,5 +1,9 @@
 export function createLocalMatcher(SOUNDS, history, matchCounts) {
-  const calmNames = new Set(['Boop', 'Ding', 'Mario Coin', 'Wii Theme', 'Undertale Shop', 'Heavenly Music']);
+  const soundsByMention = new Map();
+  for (const sound of SOUNDS) {
+    for (const keyword of sound.mentionKeywords || []) soundsByMention.set(keyword, sound);
+  }
+  const calmNames = new Set(['Boop', 'Ding', 'Wii Theme', 'Heavenly Music']);
   const calm = SOUNDS.filter(sound => calmNames.has(sound.name));
   // These reactions carry a specific meaning, even when also tagged "surprise" or "setback".
   const specific = [
@@ -12,6 +16,48 @@ export function createLocalMatcher(SOUNDS, history, matchCounts) {
   ];
   const specificNames = new Set(specific.flatMap(group => group.names));
   const groupForText = text => specific.find(group => group.cue.test(text));
+
+  // Each cue describes part of a setup. A missing piece may come from the
+  // immediately preceding phrase when the speaker pauses mid-story.
+  const comebacks = [
+    {
+      clips: ['Glass Shatter'],
+      nearMiss: /\b(?:almost|nearly|narrowly|close call)\b|差[点點]|险些|險些/,
+      nearMissClips: ['Oh Great Heavens', 'Crowd Gasp'],
+      reason: 'That sounds like a frightening close call or collision.',
+      cues: [/\b(?:hit|struck|clipped|run over|knocked (?:down|over)) by (?:(?:a|an|the|that|this|another|speeding|moving) ){0,3}(?:car|truck|bus|van|suv|vehicle)\b|\b(?:car|truck|bus|van|suv|driver) (?:almost |nearly )?(?:(?:hit|struck|clipped) (?:me|us|him|her|them)|ran (?:me|us|him|her|them) over)\b|(?:被|差点被|差點被)(?:一[辆輛]|这[辆輛]|這[辆輛])?(?:汽[车車]|卡[车車]|[车車])(?:给|給)?(?:撞|[辗輾]过)/],
+      resolved: /\b(?:never|didnt|did not) (?:(?:get|got) (?:hit|struck|clipped|run over)|hit|run over)\b|(?:没有|沒有|没|沒)被/,
+    },
+    {
+      clips: ['Ur Done'],
+      cues: [
+        /\b(?:didnt|did not|havent|have not|never|forgot to|barely) (?:even |really )?(?:study|studied|prepare|prepared|revise|revised)\b|\b(?:didnt|did not|havent|have not|forgot to|still (?:havent|have not)) (?:even )?(?:do|done|finish|finished|start|started|turn in) (?:any |my |the |that )?(?:homework|assignment|project|paper)\b|\b(?:forgot|skipped) (?:my |the )?(?:homework|assignment)\b|(?:没|沒|还没|還沒)(?:做|写|寫|交|完成)(?:完)?(?:作业|作業)|(?:没|沒)(?:复习|複習|准备|準備)/,
+        /\b(?:exam|test|quiz|final|finals|due|deadline)\b(?: \w+){0,4} (?:tomorrow|today|tonight|in (?:an?|one|two|three|\d+) (?:hours?|minutes?))\b|\b(?:tomorrow|today|tonight)\b(?: \w+){0,5} (?:exam|test|quiz|final|finals|deadline)\b|(?:明天|今天|今晚|马上|馬上).{0,6}(?:考试|考試|要交)|(?:考试|考試).{0,5}(?:明天|今天)/,
+      ],
+      resolved: /\b(?:exam|test|quiz) (?:was |is |got )(?:cancelled|canceled|postponed)\b|\b(?:but|now) (?:im ready|i finished|i did finish|ive finished)\b|考试取消|考試取消/,
+    },
+    { clips: ['Let Him Cook'], cues: [/\b(?:hear me out|let me finish my (?:idea|pitch)|i have a (?:wild|crazy) idea)\b|听我说完|聽我說完|我有个大胆的想法/] },
+    { clips: ['Are You Serious Right Now', 'Oh Great Heavens'], cues: [/\b(?:sent|posted|texted)\b(?: \w+){0,6} (?:wrong (?:group chat|chat|person)|whole company)\b|发错群|發錯群|发错人|發錯人/] },
+    { clips: ["Ain't Nobody Got Time for That", 'Two Hours Later'], cues: [/\b(?:on hold|in (?:the )?(?:line|queue)|waiting) (?:for )?(?:an? hour|hours|two hours|three hours|forever)\b|排[队隊].{0,5}(?:一|两|兩)个?小[时時]/] },
+  ];
+  const soundByName = new Map(SOUNDS.map(sound => [sound.name, sound]));
+  const comebackNames = new Set(comebacks.flatMap(reply => reply.clips.concat(reply.nearMissClips || [])));
+
+  function spokenReply(text, previous) {
+    const current = normalizeTitle(text);
+    for (const reply of comebacks) {
+      if (reply.resolved?.test(current) || !reply.cues.some(cue => cue.test(current))) continue;
+      const last = normalizeTitle(previous || '');
+      if (!reply.cues.every(cue => cue.test(current) || (cue.test(last) && !reply.resolved?.test(last)))) continue;
+      const clips = reply.nearMiss?.test(current) ? reply.nearMissClips : reply.clips;
+      const options = clips.map(name => soundByName.get(name)).filter(Boolean);
+      if (!options.length) continue;
+      const primary = options[0];
+      const matched = history.some(item => item.sound.slug === primary.slug) ? pickFresh(options) : primary;
+      return { matched, reason: reply.reason || matched.trigger };
+    }
+    return null;
+  }
 
   // Index sounds by slug for readable rule lookups
   const idxOf = (slug) => SOUNDS.findIndex(s => s.slug === slug);
@@ -85,6 +131,7 @@ export function createLocalMatcher(SOUNDS, history, matchCounts) {
     let bestScore = -Infinity;
     let choices = [];
     for (const sound of SOUNDS) {
+      if (sound.requestOnly || comebackNames.has(sound.name)) continue;
       const score = scoreSound(text, sound);
       if (!score || specificNames.has(sound.name)) continue;
       const recent = history.some(item => item.sound.slug === sound.slug);
@@ -190,7 +237,7 @@ export function createLocalMatcher(SOUNDS, history, matchCounts) {
     return null;
   }
 
-  function direct(transcript) {
+  function direct(transcript, context = []) {
     const chinese = isChinese(transcript);
     const requested = normalizeTitle(transcript).replace(/^(?:play (?:the sound )?|[请請]?播放\s*)/, '');
     const named = SOUNDS.find(sound => normalizeTitle(sound.name) === requested)
@@ -198,11 +245,15 @@ export function createLocalMatcher(SOUNDS, history, matchCounts) {
     if (named && (requested !== 'lol' || /^(play\s|[请請]?播放)/i.test(transcript.trim()))) {
       return { matched: named, reason: chinese ? "这是你点的音效。" : "You asked for this sound." };
     }
+    for (const word of transcript.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []) {
+      const sound = soundsByMention.get(word);
+      if (sound) return { matched: sound, reason: chinese ? `你提到了 ${word}。` : `You mentioned “${word}”.` };
+    }
     if (isLaughing(transcript) || /^(?:[哈嘿呵]\s*){2,}$/.test(normalizeTitle(transcript))) {
       const laugh = pickFresh(laughSounds);
       return { matched: laugh, reason: chinese ? chineseReactions.laugh : "Heard you laughing." };
     }
-    return null;
+    return spokenReply(transcript, context[context.length - 1]);
   }
 
   function finish({ matched, reason, beat }, transcript = '') {
@@ -213,7 +264,7 @@ export function createLocalMatcher(SOUNDS, history, matchCounts) {
     } else if (beat === 'mundane') {
       options = calm;
     } else {
-      options = SOUNDS.filter(sound => !specificNames.has(sound.name)
+      options = SOUNDS.filter(sound => !sound.requestOnly && !specificNames.has(sound.name) && !comebackNames.has(sound.name)
         && (sound === matched || sound.beats?.includes(beat)));
     }
     if (!options.length) options = calm;

@@ -25,13 +25,11 @@ private final class SpeechFeed {
 }
 
 private enum ListeningLanguage: String, CaseIterable {
-    case bilingual = "bilingual"
     case english = "en-US"
     case mandarin = "zh-CN"
 
     var title: String {
         switch self {
-        case .bilingual: return "English + 普通话"
         case .english: return "English"
         case .mandarin: return "普通话 (Mandarin)"
         }
@@ -42,10 +40,8 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let log = Logger(subsystem: "app.voicematch.desktop-pet", category: "Listening")
     private let pet = PetView(frame: NSRect(x: 0, y: 0, width: 222, height: 162))
     private var panel: NSPanel!
-    private var language = ListeningLanguage(rawValue: UserDefaults.standard.string(forKey: "ListeningLanguage") ?? "") ?? .bilingual
+    private var language = ListeningLanguage(rawValue: UserDefaults.standard.string(forKey: "ListeningLanguage") ?? "") ?? .english
     private var recognizer: SFSpeechRecognizer?
-    private var bilingual: BilingualSpeech?
-    private var isRecognizing: Bool { bilingual != nil || task != nil }
     private let engine = AVAudioEngine()
     private let js = JSContext()!
     private var task: SFSpeechRecognitionTask?
@@ -191,8 +187,6 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engine.stop()
         if tapInstalled { engine.inputNode.removeTap(onBus: 0); tapInstalled = false }
         loudUntil = .distantPast
-        bilingual?.stop()
-        bilingual = nil
         clearPhrase()
         stopPlayback()
     }
@@ -230,20 +224,7 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func listen() {
         clearSession()
         guard active else { return }
-        if language == .bilingual {
-            bilingual = BilingualSpeech(preview: { [weak self] text in
-                self?.pet.transcript = text
-            }, completed: { [weak self] text in
-                self?.pet.transcript = text
-                self?.react(text)
-            })
-            guard bilingual != nil else {
-                fail("English + 普通话 needs both on-device speech recognizers. Choose a single listening language to continue.")
-                return
-            }
-        } else {
-            recognizer = SFSpeechRecognizer(locale: Locale(identifier: language.rawValue))
-        }
+        recognizer = SFSpeechRecognizer(locale: Locale(identifier: language.rawValue))
         let input = engine.inputNode
         // Capture the default input directly. Clip playback uses a separate AVPlayer.
         let format = input.outputFormat(forBus: 0)
@@ -252,17 +233,15 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         let id = session
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [feed, bilingual] buffer, _ in
-            if bilingual == nil { feed.append(buffer) }
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [feed] buffer, _ in
+            feed.append(buffer)
             guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
             var energy: Float = 0
             for i in 0..<Int(buffer.frameLength) { energy += samples[i] * samples[i] }
             let power = Double(energy) / Double(buffer.frameLength)
             let loud = power > 0.018
-            let copy = bilingual == nil ? nil : BilingualSpeech.copy(buffer)
             DispatchQueue.main.async {
                 guard self.session == id else { return }
-                if let copy { bilingual?.accept(copy, rms: sqrt(power)) }
                 if !self.receivedAudio {
                     self.receivedAudio = true
                     self.log.info("Microphone frames received")
@@ -274,12 +253,11 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tapInstalled = true
         do { try engine.start() }
         catch { fail("Couldn’t start the microphone. Check Sound Settings and retry."); return }
-        if bilingual == nil { recognizeNextPhrase() }
-        else { updateListeningMood() }
+        recognizeNextPhrase()
     }
 
     private func updateListeningMood() {
-        guard active, player == nil, playbackTimeout == nil, isRecognizing else { return }
+        guard active, player == nil, playbackTimeout == nil, task != nil else { return }
         let mood: PetMood = Date() < loudUntil ? .shouting : .listening
         if pet.mood != mood { show(mood) }
     }
@@ -330,7 +308,7 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func react(_ phrase: String) {
-        if bilingual == nil { recognizeNextPhrase() }
+        recognizeNextPhrase()
         guard active else { return }
         guard let sound = js.objectForKeyedSubscript("matchPhrase")?.call(withArguments: [phrase]),
               let file = sound.forProperty("file")?.toString(), let name = sound.forProperty("name")?.toString(),
@@ -361,10 +339,10 @@ final class PetApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 playbackTimeout = Timer.scheduledTimer(withTimeInterval: 1.4, repeats: false) { [weak self] _ in
                     guard let self else { return }
                     self.playbackTimeout = nil
-                    if !self.isRecognizing { self.show(.waiting, "Reconnecting") }
+                    if self.task == nil { self.show(.waiting, "Reconnecting") }
                     else { self.updateListeningMood() }
                 }
-            } else if !isRecognizing {
+            } else if task == nil {
                 show(.waiting, "Reconnecting")
             } else {
                 updateListeningMood()

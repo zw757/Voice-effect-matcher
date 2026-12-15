@@ -809,7 +809,7 @@
       $("playBtn").style.display = 'none';
       $("sourceBtn").style.display = 'none';
 
-      const direct = matcher.direct(transcript);
+      const direct = matcher.direct(transcript, context);
       if (direct) {
         showResult(direct.matched, direct.reason, transcript);
         return;

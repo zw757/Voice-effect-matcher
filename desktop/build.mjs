@@ -20,7 +20,7 @@ const sounds = ${JSON.stringify(SOUNDS)};
 const history = [], counts = new Map(), context = [];
 const matcher = (${createLocalMatcher.toString()})(sounds, history, counts);
 function matchPhrase(text) {
-  const { matched } = matcher.direct(text) || matcher.finish(matcher.localMatch(text, context), text);
+  const { matched } = matcher.direct(text, context) || matcher.finish(matcher.localMatch(text, context), text);
   history.unshift({ sound: matched });
   if (history.length > 12) history.pop();
   counts.set(matched.slug, (counts.get(matched.slug) || 0) + 1);
@@ -30,7 +30,7 @@ function matchPhrase(text) {
 }
 `);
 execFileSync("xcrun", ["swiftc", "-swift-version", "5", "-O", "-module-cache-path", root + "build/ModuleCache",
-  root + "desktop/main.swift", root + "desktop/PetView.swift", root + "desktop/BilingualSpeech.swift", "-o", contents + "/MacOS/VoiceMatchPet"], { stdio: "inherit" });
+  root + "desktop/main.swift", root + "desktop/PetView.swift", "-o", contents + "/MacOS/VoiceMatchPet"], { stdio: "inherit" });
 execFileSync("codesign", ["--force", "--sign", "-", bundle], { stdio: "inherit" });
 console.log(bundle);
 if (process.argv.includes("--open")) {
